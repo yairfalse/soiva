@@ -144,6 +144,47 @@ sync :melody, to: :bass           # align phase
 follow :pad, :bass                # follow another pattern
 ```
 
+## Jamming with a Claude agent
+
+You play the session; Claude can play *in the same session* alongside you. Ask
+it for parts in plain language — "give me a low kick on each downbeat", "lay
+some hats", "make the lead drunk" — and it drops them onto your Clock.
+
+This works because Soiva exposes an **MCP server** (`Soiva.MCP`) that relays
+tool calls into your running node over BEAM distribution. Both you and Claude
+drive one Clock, one scsynth. If Claude's process dies, your music plays on.
+
+Start your session as a **named node**:
+
+```bash
+iex --sname soiva --cookie soiva -S mix
+```
+```elixir
+use Soiva
+tempo 120
+play :bass, pattern: "c2:2 eb2:1 g2:1"
+```
+
+Point an MCP client at it via `.mcp.json` (already scaffolded — edit
+`SOIVA_NODE` to `soiva@<your short hostname>`):
+
+```json
+{
+  "mcpServers": {
+    "soiva": {
+      "command": "sh",
+      "args": ["-c", "cd /path/to/soiva && exec mix mcp"],
+      "env": { "SOIVA_NODE": "soiva@your-host", "SOIVA_COOKIE": "soiva" }
+    }
+  }
+}
+```
+
+Now Claude has these tools: `get_state` (see what's sounding — it checks this
+to play *with* you, not over you), `play`, `stop`, `tempo`, `morph`, `scatter`,
+and `eval_dsl` (raw DSL escape hatch for pattern algebra and custom
+time-shapes). Leave `SOIVA_NODE` unset to run everything in one local node.
+
 ## Architecture
 
 ```

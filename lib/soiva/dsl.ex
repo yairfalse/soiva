@@ -4,7 +4,7 @@ defmodule Soiva.DSL do
   Import with `use Soiva` to bring all functions into scope.
   """
 
-  alias Soiva.{Clock, Evolve, Parser, Pattern, Playability}
+  alias Soiva.{Clock, Event, Evolve, Parser, Pattern, Playability}
 
   # State for root/scale context
   @default_root :c
@@ -291,6 +291,176 @@ defmodule Soiva.DSL do
     Evolve.start(name, opts)
     :ok
   end
+
+  # Observability (for agents / MCP)
+
+  @doc "List the instruments available to `play`, with their character."
+  def synths, do: Soiva.Synths.list()
+
+
+  @doc """
+  Snapshot of the whole session as plain data. This is how a Claude agent
+  (or any external controller) "sees" what is currently sounding, so it can
+  play *with* the human instead of over them.
+
+  Returns a map: tempo, swing, root, scale, and a list of active patterns,
+  each with its notes (as note names), synth, time-shape, and paused flag.
+  """
+  def get_state do
+    {bpm, swing} = safe_tempo()
+
+    patterns =
+      active_pattern_names()
+      |> Enum.map(&pattern_snapshot/1)
+      |> Enum.reject(&is_nil/1)
+
+    %{
+      tempo: bpm,
+      swing: swing,
+      root: current_root(),
+      scale: current_scale(),
+      patterns: patterns
+    }
+  end
+
+  @doc """
+  A rich, musical, human/agent-readable summary of the session — the "voice"
+  Claude reads to play *with* the human. Speaks in bandmate terms: register,
+  the step/rest grid (one step per beat in this engine), and where there's
+  open space to fill.
+  """
+  def describe do
+    state = get_state()
+    header = "#{note_label(state.root)} #{state.scale} · #{state.tempo}bpm · swing #{state.swing}"
+
+    case state.patterns do
+      [] ->
+        header <> "\n(silence — nothing playing yet)"
+
+      patterns ->
+        lines = Enum.map(patterns, &describe_pattern/1)
+        Enum.join([header | lines] ++ gap_hint(patterns), "\n")
+    end
+  end
+
+  defp describe_pattern(p) do
+    marker = if p.paused, do: "⏸", else: "▶"
+    feel = if p.time_spec == :linear, do: "", else: " · #{p.time_spec}"
+
+    "#{marker} #{p.name} — #{register(p.pitches)}, #{rhythm(p.notes)}: " <>
+      "#{show_notes(p.notes)}  [#{p.synth}#{feel}]"
+  end
+
+  # One step per beat, so the rest grid *is* the rhythm.
+  defp rhythm(notes) do
+    onsets = for {n, i} <- Enum.with_index(notes), n != "rest", do: i + 1
+    len = length(notes)
+
+    cond do
+      onsets == [] -> "silent"
+      length(onsets) == len -> "every beat (#{len}-beat loop)"
+      length(onsets) == 1 -> "beat #{hd(onsets)} of #{len}"
+      true -> "beats #{Enum.join(onsets, ", ")} of #{len}"
+    end
+  end
+
+  defp register(pitches) do
+    case pitches |> List.flatten() |> Enum.reject(&is_nil/1) do
+      [] ->
+        "silent"
+
+      ps ->
+        case Enum.sum(ps) / length(ps) do
+          avg when avg < 48 -> "low end"
+          avg when avg < 60 -> "low-mid"
+          avg when avg < 72 -> "mid"
+          _ -> "high"
+        end
+    end
+  end
+
+  defp show_notes(notes) do
+    notes
+    |> Enum.map(fn
+      "rest" -> "·"
+      n when is_list(n) -> Enum.join(n, "+")
+      n -> n
+    end)
+    |> Enum.join(" ")
+  end
+
+  # Where is the 4-beat bar empty across everything? Only meaningful when all
+  # parts read left-to-right (a reordering time-shape breaks positional gaps).
+  defp gap_hint(patterns) do
+    if Enum.all?(patterns, &(&1.time_spec == :linear and not &1.paused)) do
+      occupied =
+        for p <- patterns,
+            {n, i} <- Enum.with_index(p.notes),
+            n != "rest",
+            into: MapSet.new(),
+            do: rem(i, 4) + 1
+
+      case Enum.reject(1..4, &MapSet.member?(occupied, &1)) do
+        [] -> []
+        beats -> ["   ↳ open space on beat #{Enum.join(beats, " & ")} — room for a part"]
+      end
+    else
+      []
+    end
+  end
+
+  # --- observability internals ---
+
+  defp safe_tempo do
+    Clock.get_tempo()
+  rescue
+    _ -> {120, 0.5}
+  catch
+    :exit, _ -> {120, 0.5}
+  end
+
+  defp active_pattern_names do
+    Registry.select(Soiva.PatternRegistry, [{{:"$1", :_, :_}, [], [:"$1"]}])
+    |> Enum.reject(&String.starts_with?(Atom.to_string(&1), "_evolve_"))
+  end
+
+  defp pattern_snapshot(name) do
+    case Pattern.get_info(name) do
+      {:error, :not_found} ->
+        nil
+
+      info ->
+        events =
+          case Pattern.get_events(name) do
+            {:error, :not_found} -> []
+            evs -> evs
+          end
+
+        info
+        |> Map.put(:notes, Enum.map(events, &event_note/1))
+        |> Map.put(:pitches, Enum.map(events, &event_pitch/1))
+    end
+  end
+
+  @note_names ~w(c c# d d# e f f# g g# a a# b)
+
+  defp event_note(events) when is_list(events), do: Enum.map(events, &event_note/1)
+  defp event_note(%Event{rest: true}), do: "rest"
+  defp event_note(%Event{pitch: pitch}), do: midi_to_name(pitch)
+  defp event_note(_), do: "?"
+
+  defp event_pitch(events) when is_list(events), do: Enum.map(events, &event_pitch/1)
+  defp event_pitch(%Event{rest: true}), do: nil
+  defp event_pitch(%Event{pitch: pitch}), do: pitch
+  defp event_pitch(_), do: nil
+
+  defp midi_to_name(nil), do: "rest"
+
+  defp midi_to_name(midi) when is_integer(midi) do
+    "#{Enum.at(@note_names, rem(midi, 12))}#{div(midi, 12) - 1}"
+  end
+
+  defp note_label(note), do: note |> to_string() |> String.upcase()
 
   # TUI
 
