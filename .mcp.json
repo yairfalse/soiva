@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "soiva": {
+      "command": "sh",
+      "args": ["-c", "cd /Users/yair/projects/soiva && exec mix mcp"],
+      "env": {
+        "SOIVA_NODE": "soiva@False-Systems",
+        "SOIVA_COOKIE": "soiva"
+      }
+    }
+  }
+}

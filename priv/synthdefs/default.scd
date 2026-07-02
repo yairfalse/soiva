@@ -33,5 +33,40 @@ s.waitForBoot {
         Out.ar(out, sig);
     }).add;
 
+    // --- drum voices ---
+
+    SynthDef(\kick, { |out = 0, freq = 55, amp = 0.9, pan = 0, attack = 0.001, release = 0.3|
+        var env, fenv, sig;
+        env = EnvGen.kr(Env.perc(attack, release), doneAction: 2);
+        fenv = (EnvGen.kr(Env.perc(0.001, 0.06)) * 48) + freq;
+        sig = SinOsc.ar(fenv, 0, amp);
+        sig = (sig * 1.2).tanh;
+        sig = sig * env;
+        Out.ar(out, Pan2.ar(sig, pan));
+    }).add;
+
+    SynthDef(\snare, { |out = 0, freq = 220, amp = 0.7, pan = 0, attack = 0.001, release = 0.2|
+        var env, noise, tone, sig;
+        env = EnvGen.kr(Env.perc(attack, release), doneAction: 2);
+        noise = HPF.ar(WhiteNoise.ar(amp), 1500) * EnvGen.kr(Env.perc(0.001, release * 0.8));
+        tone = SinOsc.ar(freq, 0, amp * 0.5) * EnvGen.kr(Env.perc(0.001, 0.1));
+        sig = (noise + tone) * env;
+        Out.ar(out, Pan2.ar(sig, pan));
+    }).add;
+
+    SynthDef(\hat, { |out = 0, freq = 8000, amp = 0.4, pan = 0, attack = 0.001, release = 0.05|
+        var env, sig;
+        env = EnvGen.kr(Env.perc(attack, release), doneAction: 2);
+        sig = HPF.ar(WhiteNoise.ar(amp), 6000) * env;
+        Out.ar(out, Pan2.ar(sig, pan));
+    }).add;
+
+    SynthDef(\clap, { |out = 0, freq = 1000, amp = 0.6, pan = 0, attack = 0.001, release = 0.3|
+        var env, sig;
+        env = EnvGen.kr(Env.perc(attack, release), doneAction: 2);
+        sig = BPF.ar(WhiteNoise.ar(amp), 1200, 0.6) * env;
+        Out.ar(out, Pan2.ar(sig, pan));
+    }).add;
+
     "Soiva SynthDefs loaded.".postln;
 };
